@@ -94,3 +94,19 @@ SHA512: 2e8d52dfce5c922469ab757263adffc510299244fb8d676179f7e7ba8f41840f3fb052fd
 Homepage: https://www.timileyin.dev/ccshift
 Description: Save, restore, name and hand off Claude Code sessions across Linux terminals.
 
+Package: ccshift
+Architecture: arm64
+Version: 0.8.0
+Priority: optional
+Section: utils
+Maintainer: Timileyin Pelumi <hello@timileyin.dev>
+Installed-Size: 8731
+Filename: pool/main/c/ccshift/ccshift_0.8.0_arm64.deb
+Size: 3502770
+MD5sum: ab5b67a4ffd6ca4702f1eb864db2d157
+SHA1: 2b687522eb5d0e5b1e89310bea9e9d68145505e3
+SHA256: 8be31b68a2cd947a28c7e2125d546a78ea5bf8e16ad33b182878b55500391abc
+SHA512: 1b8a4d2f6e359bc6d8a9d4db2e642731f6953efd615a3bef435468ce48ca7d55f079af0d436e07bb4931fc079dcbd170b523b212b6af905d1135e42975cab429
+Homepage: https://www.timileyin.dev/ccshift
+Description: Session manager for Claude Code. Restores every tab after a reboot, searches past sessions and hands off a full context.
+
