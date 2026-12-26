@@ -37,7 +37,7 @@ nfpms:
   - file_name_template: "ccshift_{{ .Arch }}"
     maintainer: Timileyin Pelumi <hello@timileyin.dev>
     homepage: https://www.timileyin.dev/ccshift
-    description: Save, restore, name and hand off Claude Code sessions across Linux terminals.
+    description: Session manager for Claude Code. Restores every tab after a reboot, searches past sessions and hands off a full context.
     license: MIT
     section: utils
     formats:
