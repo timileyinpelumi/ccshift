@@ -372,3 +372,19 @@ func TestHandoffKeepsTheOldSessionsModel(t *testing.T) {
 		t.Fatalf("argv = %q", argv)
 	}
 }
+
+func TestAutoHandoffGivesWayToOneMadeMeanwhile(t *testing.T) {
+	h, _ := handoffApp(t)
+	h.app.RunClaude = func(context.Context, string, []string, string) (string, error) {
+		h.app.Store.Put(lineageFile, map[string]string{"s1": "elsewhere"})
+		return "brief", nil
+	}
+	if code := h.run("handoff", "api work", "--auto"); code == 0 || len(h.term.opened) != 0 {
+		t.Fatalf("exit %d, opened %v", code, h.term.opened)
+	}
+	var lineage map[string]string
+	h.app.Store.Load(lineageFile, &lineage)
+	if lineage["s1"] != "elsewhere" {
+		t.Fatalf("the brief was never written, or the record was replaced: %v", lineage)
+	}
+}

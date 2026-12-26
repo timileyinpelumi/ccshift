@@ -35,13 +35,17 @@ type handoffSource struct {
 	matched                  bool
 }
 
+func sourceOf(it layout.Item) handoffSource {
+	return handoffSource{
+		id: it.Session.ID, name: it.Session.Name, cwd: it.Session.CWD, workspace: it.Workspace, agent: it.Session.Agent,
+		live: true, tab: it.Tab, matched: it.Matched,
+	}
+}
+
 func (a *App) handoffSource(spec string, v *view) (handoffSource, error) {
 	it, err := target.Resolve(spec, v.order, a.AncestorPIDs(a.SelfPID))
 	if err == nil {
-		return handoffSource{
-			id: it.Session.ID, name: it.Session.Name, cwd: it.Session.CWD, workspace: it.Workspace, agent: it.Session.Agent,
-			live: true, tab: it.Tab, matched: it.Matched,
-		}, nil
+		return sourceOf(it), nil
 	}
 	// Only when nothing running fits: an ambiguous name must not quietly pick a saved session.
 	if !errors.Is(err, target.ErrNoMatch) {
@@ -143,35 +147,11 @@ func (a *App) cmdHandoff(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	newID := a.NewID()
-	taken := map[string]bool{}
-	for _, it := range v.order {
-		taken[it.Session.Name] = true
+	// Writing the brief takes a minute or more, in which the session may have handed itself off.
+	if next := a.superseded()[src.id]; *auto && next != "" {
+		return fmt.Errorf("%s was already handed off, to %s", src.name, next)
 	}
-	if wss, err := a.Store.Workspaces(); err == nil {
-		for _, ws := range wss {
-			if snap, ok, err := a.Store.Latest(ws); err == nil && ok {
-				for _, e := range snap.Sessions {
-					taken[e.Name] = true
-				}
-			}
-		}
-	}
-	newName := handoff.NextName(src.name, func(n string) bool { return taken[n] })
-	argv := []string{a.ClaudeBin, "--session-id", newID, "--name=" + newName}
-	// The new session runs on the model the old one was using, not the user's default.
-	if transcript, ok := a.Claude.TranscriptPath(src.id); ok {
-		if m := claude.LastModel(transcript); m != "" {
-			argv = append(argv, "--model", m)
-		}
-	}
-	launch := term.Launch{CWD: src.cwd, Title: newName, Argv: append(argv, "Read "+briefPath+" and continue from it.")}
-	opener, canPlace := v.adapter.(term.TabOpener)
-	if canPlace && src.matched {
-		err = opener.OpenTab(ctx, src.tab, a.isolated([]term.Launch{launch})[0])
-	} else {
-		err = v.adapter.OpenWindow(ctx, src.workspace, a.isolated([]term.Launch{launch}))
-	}
+	next, err := a.openSuccessor(ctx, v, src, briefPath)
 	if errors.Is(err, term.ErrPrinted) {
 		// Nothing is running yet, so the save is left alone; autosave picks the new session up once it starts.
 		fmt.Fprintf(a.Out, "The brief is at %s. Once the new session is running, close the old one.\n", briefPath)
@@ -179,58 +159,18 @@ func (a *App) cmdHandoff(ctx context.Context, args []string) error {
 	}
 	if err != nil {
 		fmt.Fprintf(a.Out, "The brief is at %s. Start the new session yourself with:\n", briefPath)
-		term.PrintCommands(a.Out, []term.Launch{launch})
+		term.PrintCommands(a.Out, []term.Launch{next.launch})
 		return fmt.Errorf("couldn't open a tab in %s: %w", v.adapter.Name(), err)
 	}
-
-	now := a.Now()
-	if err := a.locked(func() error {
-		lineage := map[string]string{}
-		a.Store.Load(lineageFile, &lineage)
-		lineage[src.id] = newID
-		if err := a.Store.Put(lineageFile, lineage); err != nil {
-			return err
-		}
-		if order, err := a.Store.Order(); err == nil {
-			for ws, ids := range order {
-				for i, id := range ids {
-					if id == src.id {
-						ids[i] = newID
-						a.Store.SetOrder(ws, ids)
-					}
-				}
-			}
-		}
-		wss, err := a.Store.Workspaces()
-		if err != nil {
-			return err
-		}
-		for _, ws := range wss {
-			snap, ok, err := a.Store.Latest(ws)
-			if err != nil || !ok {
-				continue
-			}
-			for i, e := range snap.Sessions {
-				if e.SessionID != src.id {
-					continue
-				}
-				// The new session takes the old one's place.
-				snap.Sessions[i] = store.Entry{SessionID: newID, CWD: src.cwd, Name: newName, Position: e.Position, LastSeen: now.Unix()}
-				if err := a.Store.SaveLatest(snap); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}); err != nil {
+	if err := a.recordHandoff(src, next); err != nil {
 		return err
 	}
 
 	if u := a.ui(); u.Color {
-		u.OK("Handed %s off to %s", u.Paint(ui.Bold, src.name), u.Paint(ui.Bold, newName))
+		u.OK("Handed %s off to %s", u.Paint(ui.Bold, src.name), u.Paint(ui.Bold, next.name))
 		fmt.Fprintln(a.Out, u.Paint(ui.Dim, "  brief: "+briefPath))
 	} else {
-		fmt.Fprintf(a.Out, "Handed %s off to %s. The brief is at %s.\n", src.name, newName, briefPath)
+		fmt.Fprintf(a.Out, "Handed %s off to %s. The brief is at %s.\n", src.name, next.name, briefPath)
 	}
 	defer a.supportNote()
 	if !src.live {
@@ -251,6 +191,84 @@ func (a *App) cmdHandoff(ctx context.Context, args []string) error {
 		}
 	}
 	return nil
+}
+
+// successor is the session that carries on from a handed-off one.
+type successor struct {
+	id, name string
+	launch   term.Launch
+}
+
+// openSuccessor starts a session that reads the brief, next to the old one's tab where the
+// terminal allows it. The successor is returned with an error too, so its command can be shown.
+func (a *App) openSuccessor(ctx context.Context, v *view, src handoffSource, briefPath string) (successor, error) {
+	taken := map[string]bool{}
+	for _, it := range v.order {
+		taken[it.Session.Name] = true
+	}
+	if wss, err := a.Store.Workspaces(); err == nil {
+		for _, ws := range wss {
+			if snap, ok, err := a.Store.Latest(ws); err == nil && ok {
+				for _, e := range snap.Sessions {
+					taken[e.Name] = true
+				}
+			}
+		}
+	}
+	next := successor{id: a.NewID(), name: handoff.NextName(src.name, func(n string) bool { return taken[n] })}
+	argv := []string{a.ClaudeBin, "--session-id", next.id, "--name=" + next.name}
+	// The new session runs on the model the old one was using, not the user's default.
+	if transcript, ok := a.Claude.TranscriptPath(src.id); ok {
+		if m := claude.LastModel(transcript); m != "" {
+			argv = append(argv, "--model", m)
+		}
+	}
+	next.launch = term.Launch{CWD: src.cwd, Title: next.name, Argv: append(argv, "Read "+briefPath+" and continue from it.")}
+	if opener, ok := v.adapter.(term.TabOpener); ok && src.matched {
+		return next, opener.OpenTab(ctx, src.tab, a.isolated([]term.Launch{next.launch})[0])
+	}
+	return next, v.adapter.OpenWindow(ctx, src.workspace, a.isolated([]term.Launch{next.launch}))
+}
+
+// recordHandoff gives the new session the old one's place in the tab order and in every save.
+func (a *App) recordHandoff(src handoffSource, next successor) error {
+	return a.locked(func() error {
+		lineage := a.superseded()
+		lineage[src.id] = next.id
+		if err := a.Store.Put(lineageFile, lineage); err != nil {
+			return err
+		}
+		if order, err := a.Store.Order(); err == nil {
+			for ws, ids := range order {
+				for i, id := range ids {
+					if id == src.id {
+						ids[i] = next.id
+						a.Store.SetOrder(ws, ids)
+					}
+				}
+			}
+		}
+		wss, err := a.Store.Workspaces()
+		if err != nil {
+			return err
+		}
+		for _, ws := range wss {
+			snap, ok, err := a.Store.Latest(ws)
+			if err != nil || !ok {
+				continue
+			}
+			for i, e := range snap.Sessions {
+				if e.SessionID != src.id {
+					continue
+				}
+				snap.Sessions[i] = store.Entry{SessionID: next.id, CWD: src.cwd, Name: next.name, Position: e.Position, LastSeen: a.Now().Unix()}
+				if err := a.Store.SaveLatest(snap); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // writeBrief builds the extract, has a fresh Claude write the brief from it, and returns the brief's path.

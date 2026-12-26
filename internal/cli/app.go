@@ -71,6 +71,12 @@ type App struct {
 	Shell        func(ctx context.Context, command string, stdin []byte) ([]byte, error)
 }
 
+// appOut lets terminal adapters print wherever the app does. A command that moves its output,
+// because stdout belongs to a protocol or there is no one to read it, moves theirs with it.
+type appOut struct{ app *App }
+
+func (o appOut) Write(p []byte) (int, error) { return o.app.Out.Write(p) }
+
 type storeContext = store.ContextEntry
 
 func NewApp() (*App, error) {
@@ -87,7 +93,9 @@ func NewApp() (*App, error) {
 	if err != nil {
 		bin = "claude"
 	}
+	app := &App{}
 	x := term.SystemExec()
+	x.Out = appOut{app}
 	cwd, _ := os.Getwd()
 	exe, err := os.Executable()
 	if err != nil {
@@ -98,7 +106,7 @@ func NewApp() (*App, error) {
 		home, _ := os.UserHomeDir()
 		claudeDir = filepath.Join(home, ".claude")
 	}
-	app := &App{
+	*app = App{
 		Out: os.Stdout, Err: os.Stderr, In: os.Stdin,
 		Claude: claude.NewReader(), Store: st, Config: cfg, Terms: term.All(x), Env: x.Env,
 		SelfPID: os.Getpid(), EnvOf: proc.Environ, TTYOf: proc.TTY, AncestorPIDs: proc.Ancestors, Comms: comms,
