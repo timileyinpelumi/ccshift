@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -71,6 +70,12 @@ func said(cwd, who, text string) string {
 	return string(b)
 }
 
+// jsonText is s as it reads inside a JSON string, where a Windows path has its separators doubled.
+func jsonText(s string) string {
+	b, _ := json.Marshal(s)
+	return strings.Trim(string(b), `"`)
+}
+
 func TestMCPOnlyShowsSessionsInItsRoots(t *testing.T) {
 	h := testApp(t, term.Exact)
 	h.app.Cwd = "/w/api"
@@ -94,7 +99,7 @@ func TestMCPOnlyShowsSessionsInItsRoots(t *testing.T) {
 	if out, _ := c.call("read_session", map[string]any{"session_id": "mine"}); !strings.Contains(out, "has no transcript") {
 		t.Errorf("a running session with no messages: %s", out)
 	}
-	if out, _ := c.call("search_sessions", map[string]any{"words": "zebra"}); !strings.Contains(out, "Searched 1 sessions started in "+h.app.Cwd) {
+	if out, _ := c.call("search_sessions", map[string]any{"words": "zebra"}); !strings.Contains(out, "Searched 1 sessions started in "+jsonText(filepath.Clean(h.app.Cwd))+".") {
 		t.Errorf("an empty search should say what was searched: %s", out)
 	}
 	// A session outside the roots, running or not, one that does not exist, and ids that try to be a pattern or a path.
@@ -210,8 +215,7 @@ func TestMCPHandOffWithoutATabGivesTheCommand(t *testing.T) {
 	h.app.Cwd = "/w/web"
 	h.startedBy(map[int]string{2: "claude"}, 2)
 	// This adapter prints when it can't open a window. On stdout that would end the connection.
-	x := term.Exec{Out: appOut{h.app}, Spawn: func(string, ...string) error { return errors.New("no window") }}
-	h.app.Terms = []term.Adapter{term.ByName(term.All(x), "generic")}
+	h.app.Terms = []term.Adapter{printingTerm{h.term, appOut{h.app}}}
 	out, failed := h.serve(t, "--allow-handoff").call("hand_off", map[string]any{"brief": "carry on"})
 	if !failed || !strings.Contains(out, "cd /w/web && /bin/claude --session-id new-id") {
 		t.Fatalf("out = %s", out)
@@ -222,6 +226,17 @@ func TestMCPHandOffWithoutATabGivesTheCommand(t *testing.T) {
 	if got := latestIDs(t, h, "default"); !slices.Equal(got, []string{"s1", "s2"}) {
 		t.Errorf("the save changed though nothing started: %v", got)
 	}
+}
+
+// printingTerm can't open a window, and says so itself.
+type printingTerm struct {
+	*fakeTerm
+	out io.Writer
+}
+
+func (p printingTerm) OpenWindow(context.Context, string, []term.Launch) error {
+	fmt.Fprintln(p.out, "Can't open a terminal window")
+	return term.ErrPrinted
 }
 
 // slowTerm takes a while to open a window, and fails if the caller gives up meanwhile.
