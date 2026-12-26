@@ -1,11 +1,13 @@
 package claude
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestSearch(t *testing.T) {
@@ -28,7 +30,7 @@ func TestSearch(t *testing.T) {
 	write("-w-docs", "cccc3333", time.Minute,
 		`{"type":"user","cwd":"/w/docs","message":{"content":"write the install guide"}}`)
 
-	got, err := Search(root, []string{"auth", "BUG"}, 10)
+	got, err := Search(context.Background(), root, Query{Words: []string{"auth", "BUG"}, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,10 +43,23 @@ func TestSearch(t *testing.T) {
 	if got[0].Title != "" || !strings.Contains(got[0].Snippet, "auth bug again") {
 		t.Fatalf("match = %+v", got[0])
 	}
-	if got, _ := Search(root, []string{"nothing", "here"}, 10); len(got) != 0 {
+	if got, _ := Search(context.Background(), root, Query{Words: []string{"nothing", "here"}, Limit: 10}); len(got) != 0 {
 		t.Fatalf("got %+v", got)
 	}
-	if got, _ := Search(root, []string{"the"}, 1); len(got) != 1 {
+	if got, _ := Search(context.Background(), root, Query{Words: []string{"the"}, Limit: 1}); len(got) != 1 {
 		t.Fatalf("limit ignored: %d", len(got))
+	}
+}
+
+func TestSnippet(t *testing.T) {
+	for _, c := range []struct{ name, text, word, want string }{
+		{"a letter that grows in lower case", strings.Repeat("Ⱥ", 200) + " needle", "needle", "needle"},
+		{"no spaces to stop at", "needle " + strings.Repeat("あ", 100000), "needle", "needle"},
+		{"matched in another case", "The NEEDLE is here", "needle", "The NEEDLE is here"},
+	} {
+		got := snippet(c.text, c.word)
+		if !strings.Contains(got, c.want) || len(got) > snippetMax+10 || !utf8.ValidString(got) {
+			t.Errorf("%s: %d bytes, %.60q", c.name, len(got), got)
+		}
 	}
 }

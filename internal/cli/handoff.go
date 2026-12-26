@@ -259,7 +259,7 @@ func (a *App) writeBrief(ctx context.Context, src handoffSource, model string) (
 	if !ok {
 		return "", fmt.Errorf("no transcript found for %s, so there is nothing to hand off", src.name)
 	}
-	conv, err := claude.ReadConversation(transcript)
+	conv, err := claude.ReadConversation(transcript, nil)
 	if err != nil {
 		return "", fmt.Errorf("reading the transcript of %s: %w", src.name, err)
 	}

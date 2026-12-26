@@ -3,16 +3,17 @@ package claude
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Match is a past session whose conversation contains every search word in one message.
@@ -24,16 +25,23 @@ type Match struct {
 	Snippet   string // the matching message around the first word, on one line
 }
 
-// Search looks through every transcript under projectsDir, newest first. Words match without
-// regard to case, and all of them must be in the same message.
-func Search(projectsDir string, words []string, limit int) ([]Match, error) {
+// Query says what Search looks for.
+type Query struct {
+	Words  []string              // matched without regard to case; all must be in the same message
+	Limit  int                   // 0 for no limit
+	Filter Filter                // messages are matched and quoted as they read after it
+	In     func(cwd string) bool // which directories' sessions to look at; nil for all
+}
+
+// Search looks through every transcript under projectsDir, newest first.
+func Search(ctx context.Context, projectsDir string, q Query) ([]Match, error) {
 	files, err := filepath.Glob(filepath.Join(projectsDir, "*", "*.jsonl"))
 	if err != nil {
 		return nil, err
 	}
-	lower := make([][]byte, len(words))
-	for i, w := range words {
-		lower[i] = bytes.ToLower([]byte(w))
+	words := make([][]byte, len(q.Words))
+	for i, w := range q.Words {
+		words[i] = bytes.ToLower([]byte(w))
 	}
 	var (
 		mu  sync.Mutex
@@ -46,7 +54,7 @@ func Search(projectsDir string, words []string, limit int) ([]Match, error) {
 		go func() {
 			defer wg.Done()
 			for f := range jobs {
-				if m, ok := searchFile(f, lower); ok {
+				if m, ok := searchFile(ctx, f, words, q); ok {
 					mu.Lock()
 					out = append(out, m)
 					mu.Unlock()
@@ -59,9 +67,12 @@ func Search(projectsDir string, words []string, limit int) ([]Match, error) {
 	}
 	close(jobs)
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Modified.After(out[j].Modified) })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	if q.Limit > 0 && len(out) > q.Limit {
+		out = out[:q.Limit]
 	}
 	return out, nil
 }
@@ -75,20 +86,35 @@ func containsAll(s []byte, words [][]byte) bool {
 	return true
 }
 
-func searchFile(path string, words [][]byte) (Match, bool) {
+func searchFile(ctx context.Context, path string, words [][]byte, q Query) (Match, bool) {
+	if ctx.Err() != nil {
+		return Match{}, false
+	}
+	m := Match{SessionID: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+	if q.In != nil {
+		if m.CWD = TranscriptCWD(path); !q.In(m.CWD) {
+			return Match{}, false
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return Match{}, false
 	}
 	defer f.Close()
-	m := Match{SessionID: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
 	if fi, err := f.Stat(); err == nil {
 		m.Modified = fi.ModTime()
 	}
 	var custom, ai string
-	found := false
+	// The latest match is quoted. Filtering is slow, so the matches are only located here and
+	// filtered afterwards, latest first, until one still matches.
+	type span struct {
+		at  int64
+		len int
+	}
+	var hits []span
+	var at int64
 	r := bufio.NewReaderSize(f, 1<<20)
-	for {
+	for ctx.Err() == nil {
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 {
 			switch {
@@ -116,14 +142,12 @@ func searchFile(path string, words [][]byte) (Match, bool) {
 				}
 			}
 			// A cheap test on the raw line first; most lines never need decoding.
-			if containsAll(bytes.ToLower(line), words) {
-				if text := messageText(line); text != "" && containsAll([]byte(strings.ToLower(text)), words) {
-					m.Snippet = snippet(text, string(words[0]))
-					found = true
-				}
+			if containsAll(bytes.ToLower(line), words) && containsAll([]byte(strings.ToLower(messageText(line))), words) {
+				hits = append(hits, span{at, len(line)})
 			}
+			at += int64(len(line))
 		}
-		if errors.Is(err, io.EOF) || err != nil {
+		if err != nil {
 			break
 		}
 	}
@@ -131,7 +155,17 @@ func searchFile(path string, words [][]byte) (Match, bool) {
 	if m.Title == "" {
 		m.Title = ai
 	}
-	return m, found
+	for i := len(hits) - 1; i >= 0 && ctx.Err() == nil; i-- {
+		line := make([]byte, hits[i].len)
+		if _, err := f.ReadAt(line, hits[i].at); err != nil {
+			break
+		}
+		if text := q.Filter.apply(messageText(line)); containsAll([]byte(strings.ToLower(text)), words) {
+			m.Snippet = snippet(text, q.Words[0])
+			return m, true
+		}
+	}
+	return Match{}, false
 }
 
 // messageText is the text of a user or main-thread assistant message, or "".
@@ -157,19 +191,27 @@ func messageText(line []byte) string {
 	return cleanText(strings.Join(parts, " "))
 }
 
+const snippetMax = 300 // bytes; text without spaces has no other end
+
 func snippet(text, word string) string {
 	flat := strings.Join(strings.Fields(text), " ")
-	i := strings.Index(strings.ToLower(flat), word)
-	if i < 0 {
-		i = 0
+	i := 0
+	// Not an index into the lowercased text: some letters change length with their case.
+	if at := regexp.MustCompile("(?i)" + regexp.QuoteMeta(word)).FindStringIndex(flat); at != nil {
+		i = at[0]
 	}
-	start := max(0, i-50)
-	for start > 0 && !isBoundary(flat, start) {
+	start, end := max(0, i-50), min(len(flat), i+90)
+	for start > 0 && i-start < snippetMax/2 && !isBoundary(flat, start) {
 		start--
 	}
-	end := min(len(flat), i+90)
-	for end < len(flat) && !isBoundary(flat, end) {
+	for end < len(flat) && end-i < snippetMax/2 && !isBoundary(flat, end) {
 		end++
+	}
+	for start < i && !utf8.RuneStart(flat[start]) {
+		start++
+	}
+	for end > i && end < len(flat) && !utf8.RuneStart(flat[end]) {
+		end--
 	}
 	s := flat[start:end]
 	if start > 0 {

@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -181,4 +182,26 @@ func (r *Reader) TranscriptPath(sessionID string) (string, bool) {
 		return "", false
 	}
 	return m[0], true
+}
+
+// TranscriptCWD is the directory a transcript's session was started in, or "" if it does not say.
+func TranscriptCWD(transcriptPath string) string {
+	f, err := os.Open(transcriptPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		var rec struct {
+			CWD string `json:"cwd"`
+		}
+		if json.Unmarshal(line, &rec) == nil && rec.CWD != "" {
+			return rec.CWD
+		}
+		if err != nil {
+			return ""
+		}
+	}
 }

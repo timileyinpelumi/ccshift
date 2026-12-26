@@ -35,6 +35,17 @@ type Todo struct {
 	Status  string
 }
 
+// Filter changes each piece of text as it is read, before any of it is shortened. A filter that
+// looks for something in the text would miss it in what is left after a cut. Nil keeps it as is.
+type Filter func(string) string
+
+func (f Filter) apply(s string) string {
+	if f == nil {
+		return s
+	}
+	return f(s)
+}
+
 type block struct {
 	Type  string          `json:"type"`
 	Text  string          `json:"text"`
@@ -57,6 +68,8 @@ var (
 	trailingReminder = regexp.MustCompile(`(?s)\s*<system-reminder>(?:[^<]|<[^/]|</[^s])*?</system-reminder>\s*$`)
 	slashCommand     = regexp.MustCompile(`(?s)^\s*(?:<command-message>.*?</command-message>\s*)?<command-name>(.*?)</command-name>`)
 	commandArgs      = regexp.MustCompile(`(?s)<command-args>(.*?)</command-args>`)
+	bashInput        = regexp.MustCompile(`(?s)^\s*<bash-input>(.*?)</bash-input>\s*$`)
+	bashOutput       = regexp.MustCompile(`(?s)^\s*<bash-std(?:out|err)>.*</bash-std(?:out|err)>\s*$`)
 	localOutput      = regexp.MustCompile(`(?s)^\s*<local-command-\w+>.*</local-command-\w+>\s*$`)
 	blankLines       = regexp.MustCompile(`\n{3,}`)
 )
@@ -64,7 +77,7 @@ var (
 // cleanText drops what the harness added around the user's words and keeps the words as typed,
 // line breaks included. Tags are only treated as harness text where the harness puts them: a
 // reminder at the start or end, or a message that is nothing but a command or a notification.
-// A slash command becomes "/name args".
+// A slash command becomes "/name args", and a command run with ! becomes "!command".
 func cleanText(s string) string {
 	for {
 		t := trailingReminder.ReplaceAllString(leadingReminder.ReplaceAllString(s, ""), "")
@@ -74,8 +87,11 @@ func cleanText(s string) string {
 		s = t
 	}
 	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, "<task-notification>") || strings.HasPrefix(trimmed, "[SYSTEM NOTIFICATION") || localOutput.MatchString(s) {
+	if strings.HasPrefix(trimmed, "<task-notification>") || strings.HasPrefix(trimmed, "[SYSTEM NOTIFICATION") || localOutput.MatchString(s) || bashOutput.MatchString(s) {
 		return ""
+	}
+	if m := bashInput.FindStringSubmatch(s); m != nil {
+		return "!" + strings.TrimSpace(m[1])
 	}
 	if m := slashCommand.FindStringSubmatch(s); m != nil {
 		cmd := strings.TrimSpace(m[1])
@@ -95,7 +111,7 @@ func firstLine(s string, limit int) string {
 	return s
 }
 
-func toolOf(b block) (Tool, []Todo) {
+func toolOf(b block, filter Filter) (Tool, []Todo) {
 	var in struct {
 		FilePath     string `json:"file_path"`
 		NotebookPath string `json:"notebook_path"`
@@ -108,6 +124,7 @@ func toolOf(b block) (Tool, []Todo) {
 		} `json:"todos"`
 	}
 	json.Unmarshal(b.Input, &in)
+	in.FilePath, in.NotebookPath = filter.apply(in.FilePath), filter.apply(in.NotebookPath)
 	switch b.Name {
 	case "Read":
 		return Tool{"read", in.FilePath}, nil
@@ -116,20 +133,20 @@ func toolOf(b block) (Tool, []Todo) {
 	case "NotebookEdit":
 		return Tool{"edited", in.NotebookPath}, nil
 	case "Bash":
-		return Tool{"ran", firstLine(in.Command, 160)}, nil
+		return Tool{"ran", firstLine(filter.apply(in.Command), 160)}, nil
 	case "Grep", "Glob":
-		return Tool{"searched", in.Pattern}, nil
+		return Tool{"searched", filter.apply(in.Pattern)}, nil
 	case "TodoWrite":
 		todos := make([]Todo, len(in.Todos))
 		for i, t := range in.Todos {
-			todos[i] = Todo{t.Content, t.Status}
+			todos[i] = Todo{filter.apply(t.Content), filter.apply(t.Status)}
 		}
 		return Tool{}, todos
 	}
-	return Tool{"used " + b.Name, firstLine(in.Description, 80)}, nil
+	return Tool{"used " + filter.apply(b.Name), firstLine(filter.apply(in.Description), 80)}, nil
 }
 
-func ReadConversation(transcriptPath string) (Conversation, error) {
+func ReadConversation(transcriptPath string, filter Filter) (Conversation, error) {
 	f, err := os.Open(transcriptPath)
 	if err != nil {
 		return Conversation{}, err
@@ -141,7 +158,7 @@ func ReadConversation(transcriptPath string) (Conversation, error) {
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 {
-			c.add(line)
+			c.add(line, filter)
 		}
 		if errors.Is(err, io.EOF) {
 			return c, nil
@@ -152,7 +169,7 @@ func ReadConversation(transcriptPath string) (Conversation, error) {
 	}
 }
 
-func (c *Conversation) add(line []byte) {
+func (c *Conversation) add(line []byte, filter Filter) {
 	var rec record
 	if json.Unmarshal(line, &rec) != nil || rec.IsSidechain || rec.IsMeta {
 		return
@@ -178,7 +195,7 @@ func (c *Conversation) add(line []byte) {
 				parts = append(parts, t)
 			}
 		}
-		text := strings.Join(parts, "\n")
+		text := filter.apply(strings.Join(parts, "\n"))
 		switch {
 		case text == "":
 			// Tool results and images only.
@@ -197,10 +214,10 @@ func (c *Conversation) add(line []byte) {
 		switch b.Type {
 		case "text":
 			if t := strings.TrimSpace(b.Text); t != "" {
-				turn.Texts = append(turn.Texts, t)
+				turn.Texts = append(turn.Texts, filter.apply(t))
 			}
 		case "tool_use":
-			tool, todos := toolOf(b)
+			tool, todos := toolOf(b, filter)
 			if todos != nil {
 				c.Todos = todos
 			} else if tool.Verb != "" {

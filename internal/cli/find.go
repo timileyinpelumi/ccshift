@@ -30,22 +30,17 @@ func (a *App) cmdFind(ctx context.Context, args []string) error {
 		return usageError{"usage: ccshift find <words> [--here] [--limit n] [--resume n]"}
 	}
 	u := a.ui()
+	q := claude.Query{Words: words}
+	if *here {
+		q.In = func(cwd string) bool { return within(a.Cwd, cwd) }
+	}
 	var matches []claude.Match
 	err = u.Spin("Searching past sessions for "+strings.Join(words, " "), func() (err error) {
-		matches, err = claude.Search(a.Claude.ProjectsDir, words, 0)
+		matches, err = claude.Search(ctx, a.Claude.ProjectsDir, q)
 		return err
 	})
 	if err != nil {
 		return err
-	}
-	if *here {
-		kept := matches[:0]
-		for _, m := range matches {
-			if rel, err := filepath.Rel(a.Cwd, m.CWD); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				kept = append(kept, m)
-			}
-		}
-		matches = kept
 	}
 	if len(matches) > *limit {
 		matches = matches[:*limit]
@@ -84,6 +79,12 @@ func (a *App) cmdFind(ctx context.Context, args []string) error {
 	}
 	m := matches[pick-1]
 	return a.resumeSession(ctx, m.SessionID, m.CWD, "")
+}
+
+// within reports whether dir is root or below it.
+func within(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func shortID(id string) string {

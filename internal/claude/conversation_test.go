@@ -33,7 +33,7 @@ func TestReadConversation(t *testing.T) {
 		`{"type":"user","isCompactSummary":true,"message":{"content":"Summary: user wants dark mode and a tagline."}}`,
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"Tagline drafted."}]}}`,
 	)
-	c, err := ReadConversation(p)
+	c, err := ReadConversation(p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestReadConversation(t *testing.T) {
 }
 
 func TestReadConversationMissingFile(t *testing.T) {
-	if _, err := ReadConversation(filepath.Join(t.TempDir(), "none.jsonl")); err == nil {
+	if _, err := ReadConversation(filepath.Join(t.TempDir(), "none.jsonl"), nil); err == nil {
 		t.Fatal("expected an error")
 	}
 }
@@ -86,7 +86,7 @@ func TestReadConversationSlashCommands(t *testing.T) {
 		`{"type":"user","message":{"content":"<command-message>code-review</command-message> <command-name>/code-review</command-name> <command-args>high --fix</command-args>"}}`,
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"Reviewing."}]}}`,
 	)
-	c, _ := ReadConversation(p)
+	c, _ := ReadConversation(p, nil)
 	if len(c.Turns) != 2 || c.Turns[0].User != "/model" || c.Turns[1].User != "/code-review high --fix" {
 		t.Fatalf("turns = %+v", c.Turns)
 	}
@@ -99,7 +99,7 @@ func TestReadConversationKeepsWhatTheUserTyped(t *testing.T) {
 		`{"type":"user","message":{"content":"why does the parser drop <command-name> tags and <system-reminder>x</system-reminder> blocks?\n\n  func main() {\n      fmt.Println(1)\n  }"}}`,
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"Because of the regex."}]}}`,
 	)
-	c, _ := ReadConversation(p)
+	c, _ := ReadConversation(p, nil)
 	if len(c.Turns) != 1 {
 		t.Fatalf("harness records became turns: %+v", c.Turns)
 	}
