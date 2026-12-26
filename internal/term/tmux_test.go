@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTmuxListAndTabOf(t *testing.T) {
@@ -96,6 +98,25 @@ func TestTmuxOpenAndCloseTab(t *testing.T) {
 	if err := tm.OpenTab(ctx, tabs[0].ID, Launch{CWD: t.TempDir(), Title: "one (2)", Argv: []string{"sleep", "60"}}); err != nil {
 		t.Fatal(err)
 	}
+	// tmux runs #(command) in a start directory.
+	base := t.TempDir()
+	odd := filepath.Join(base, "#(touch pwned)")
+	if err := os.Mkdir(odd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := tm.OpenTab(ctx, tabs[1].ID, Launch{CWD: odd, Title: "odd", Argv: []string{"sh", "-c", "pwd > here; sleep 60"}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if _, err := os.Stat(filepath.Join(odd, "here")); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(odd, "here")); err != nil {
+		t.Error("the tab did not start in the directory named")
+	}
+	exec.Command("tmux", "-L", sock, "kill-window", "-t", "w:odd").Run()
 	names := func() string {
 		out, _ := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output()
 		return strings.Join(strings.Split(strings.TrimSpace(string(out)), "\n"), ",")

@@ -54,6 +54,7 @@ func (t *tmux) OpenWindow(ctx context.Context, title string, ls []Launch) error 
 	_, err := t.run(ctx, "has-session", "-t", "="+name)
 	exists := err == nil
 	for i, l := range ls {
+		l.CWD = literal(l.CWD)
 		var args []string
 		if i == 0 && !exists {
 			args = []string{"new-session", "-d", "-s", name, "-n", l.Title, "-c", l.CWD, "--"}
@@ -71,6 +72,9 @@ func (t *tmux) OpenWindow(ctx context.Context, title string, ls []Launch) error 
 	fmt.Fprintf(t.x.Out, "Tabs are in tmux session %s. Attach with: tmux attach -t %s\n", name, name)
 	return nil
 }
+
+// literal keeps tmux from expanding a start directory, where #(command) would run the command.
+func literal(dir string) string { return strings.ReplaceAll(dir, "#", "##") }
 
 func (t *tmux) SetTitle(ctx context.Context, id TabID, title string) error {
 	_, err := t.run(ctx, "rename-window", "-t", string(id), "--", title)
@@ -105,7 +109,7 @@ func (t *tmux) OpenTab(ctx context.Context, near TabID, l Launch) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.run(ctx, append([]string{"new-window", "-a", "-t", win, "-n", l.Title, "-c", l.CWD, "--"}, l.Argv...)...)
+	_, err = t.run(ctx, append([]string{"new-window", "-a", "-t", win, "-n", l.Title, "-c", literal(l.CWD), "--"}, l.Argv...)...)
 	return err
 }
 
