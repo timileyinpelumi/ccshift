@@ -362,4 +362,4 @@ ccshift is free and built in spare time. If it saves you time, you can support i
 
 ## Licence
 
-[MIT](LICENSE). An independent project, not affiliated with Anthropic.
+[MIT](LICENSE). The modules it is built with are listed with their licences in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). An independent project, not affiliated with Anthropic.

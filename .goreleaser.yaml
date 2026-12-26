@@ -28,6 +28,7 @@ archives:
     files:
       - README.md
       - LICENSE
+      - THIRD_PARTY_LICENSES
 
 checksum:
   name_template: checksums.txt
@@ -43,6 +44,11 @@ nfpms:
       - deb
       - rpm
     bindir: /usr/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/ccshift/LICENSE
+      - src: THIRD_PARTY_LICENSES
+        dst: /usr/share/doc/ccshift/THIRD_PARTY_LICENSES
 
 changelog:
   sort: asc
