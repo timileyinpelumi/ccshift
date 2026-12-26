@@ -41,7 +41,10 @@ func LastUsage(transcriptPath string) (tokens int, ok bool) {
 			continue
 		}
 		u := rec.Message.Usage
-		return u.Input + u.CacheCreation + u.CacheRead, true
+		// A message Claude Code made up itself, such as an error notice, has a usage of zero.
+		if n := u.Input + u.CacheCreation + u.CacheRead; n > 0 {
+			return n, true
+		}
 	}
 	return 0, false
 }

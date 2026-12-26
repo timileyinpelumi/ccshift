@@ -242,7 +242,9 @@ Not done: the new session starts with the user's default model and settings, not
 - `ccshift statusline` is installed as the statusline command. It reads `context_window.used_percentage`, `context_window.context_window_size`, `session_id`, `session_name` and `transcript_path` from stdin (documented fields), records them in `context.json`, then runs the user's previous statusline command with the same stdin and prints its output. With no previous command it prints a short default line with the name and context %.
 - Thresholds default to `[70, 85]` percent, configurable. When a session first crosses one, ccshift sends `notify-send "ccshift" "<name> is at 72% context. Run: ccshift handoff <name>"`. Each threshold fires once per session.
 - `ls` marks sessions past the first threshold.
-- If the statusline isn't installed or hasn't reported yet, the Stop hook computes usage from the latest `usage` block in the transcript as a fallback.
+- If the statusline isn't installed or hasn't reported yet, the Stop hook reads the tokens in use from the latest `usage` block in the transcript. That becomes a percentage only when the statusline has said how large the window is. Up to 0.7.1 ccshift guessed 200,000 tokens, saved the guess, and took it for a reported size from the next turn on. A session with a window of a million then read 170% at 340,000 tokens, warned at 140,000 and handed itself off at 170,000.
+- Since Claude Code 2.1.336 the percentage counts towards the point where the session compacts itself. The number of tokens that stands for is worked out from the reported tokens and percentage, so a reading from the transcript agrees with Claude's.
+- A compaction clears the reading (`SessionStart` with source `compact`).
 
 ## Workspaces
 

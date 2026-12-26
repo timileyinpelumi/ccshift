@@ -325,7 +325,14 @@ func (a *App) cmdDoctor(ctx context.Context, args []string) error {
 			}
 			report(found, h.event+" hook is installed", "run: ccshift init")
 		}
-		report(statusLineCommand(f.StatusLine()) == a.command("statusline"), "statusline is wired through ccshift", "run: ccshift init (without it the context warning falls back to an estimate after each turn)")
+		report(statusLineCommand(f.StatusLine()) == a.command("statusline"), "statusline is wired through ccshift", "run: ccshift init (without it there are no context percentages or warnings)")
+	}
+	// A project's own statusline replaces the user's, and ccshift's with it.
+	for _, name := range []string{"settings.local.json", "settings.json"} {
+		path := filepath.Join(a.Cwd, ".claude", name)
+		if f, err := settings.Load(path); err == nil && f.StatusLine() != nil && !a.ours(statusLineCommand(f.StatusLine())) {
+			report(false, path+" sets another statusline", "sessions here have no context percentages or warnings; remove it, or set its command to: "+a.command("statusline"))
+		}
 	}
 
 	ad, err := a.adapter("")

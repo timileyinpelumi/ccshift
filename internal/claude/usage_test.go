@@ -14,6 +14,7 @@ func TestLastUsage(t *testing.T) {
 		`{"type":"user","message":{"content":"hi"}}`,
 		`{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":999999}}}`,
 		`{"type":"assistant","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":3000,"cache_read_input_tokens":140000,"output_tokens":50}}}`,
+		`{"type":"assistant","message":{"model":"<synthetic>","usage":{"input_tokens":0}}}`,
 		`not json`,
 		`{"type":"ai-title","aiTitle":"x"}`,
 	}

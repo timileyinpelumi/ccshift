@@ -32,6 +32,7 @@ type StatusInput struct {
 	ContextWindow struct {
 		UsedPercentage *float64 `json:"used_percentage"`
 		Size           int      `json:"context_window_size"`
+		InputTokens    int      `json:"total_input_tokens"`
 	} `json:"context_window"`
 }
 

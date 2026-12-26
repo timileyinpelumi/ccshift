@@ -41,7 +41,7 @@ func (a *App) cmdStatusline(ctx context.Context, _ []string) (err error) {
 	b := readInput(a.In)
 	in := claude.ParseStatusInput(b)
 	if in.SessionID != "" && in.ContextWindow.UsedPercentage != nil {
-		if err := a.recordContext(in.SessionID, in.SessionName, *in.ContextWindow.UsedPercentage, in.ContextWindow.Size, "statusline", true); err != nil {
+		if err := a.recordContext(in.SessionID, in.SessionName, statuslineReading(in)); err != nil {
 			a.Store.Log("statusline: %v", err)
 		}
 	}
@@ -54,6 +54,17 @@ func (a *App) cmdStatusline(ctx context.Context, _ []string) (err error) {
 	}
 	fmt.Fprint(a.Out, out)
 	return nil
+}
+
+func statuslineReading(in claude.StatusInput) storeContext {
+	w := in.ContextWindow
+	r := storeContext{Percent: *w.UsedPercentage, Tokens: w.InputTokens, WindowSize: w.Size, Limit: w.Size, Source: "statusline"}
+	// Since 2.1.336 the percentage is of the point where the session compacts itself, which is not
+	// reported. It follows from the other two, closely enough once rounding matters less.
+	if r.Percent >= 10 && r.Tokens > 0 {
+		r.Limit = min(w.Size, int(float64(r.Tokens)*100/r.Percent))
+	}
+	return r
 }
 
 func defaultLine(in claude.StatusInput) string {
@@ -84,7 +95,7 @@ func (a *App) previousStatusline(ctx context.Context, stdin []byte) string {
 	return string(out)
 }
 
-func (a *App) recordContext(id, name string, pct float64, size int, source string, mayNotify bool) error {
+func (a *App) recordContext(id, name string, r storeContext) error {
 	unlock, err := a.Store.TryLock(200 * time.Millisecond)
 	if err != nil {
 		return err
@@ -97,14 +108,22 @@ func (a *App) recordContext(id, name string, pct float64, size int, source strin
 	now := a.Now()
 	e := all[id]
 	age := now.Sub(time.Unix(e.UpdatedAt, 0))
-	if source == "transcript" && e.Source == "statusline" && age < contextFresh {
-		return nil
+	if r.Source == "transcript" {
+		if e.Source == "statusline" && age < contextFresh {
+			return nil
+		}
+		r.WindowSize, r.Limit = e.WindowSize, e.Limit
+		// More tokens than the window holds means it is not the window any more: the model changed.
+		if r.Tokens > r.WindowSize {
+			r.WindowSize, r.Limit = 0, 0
+		}
+		if r.Limit > 0 {
+			r.Percent = min(100, float64(r.Tokens)*100/float64(r.Limit))
+		}
 	}
+	pct := r.Percent
 	if name == "" {
 		name = e.Name
-	}
-	if size == 0 {
-		size = e.WindowSize
 	}
 
 	var warned, fresh []int
@@ -120,16 +139,12 @@ func (a *App) recordContext(id, name string, pct float64, size int, source strin
 			warned = append(warned, th)
 		}
 	}
-	if !mayNotify {
-		// Without a notification the threshold stays unwarned, so a later trusted reading can notify.
-		warned = slices.DeleteFunc(warned, func(th int) bool { return slices.Contains(fresh, th) })
-		fresh = nil
-	}
-	unchanged := int(e.Percent) == int(pct) && e.Name == name && e.Source == source && slices.Equal(e.Warned, warned)
+	unchanged := int(e.Percent) == int(pct) && (r.Known() || e.Tokens == r.Tokens) && e.Name == name && e.Source == r.Source && slices.Equal(e.Warned, warned)
 	if unchanged && age < time.Minute {
 		return nil
 	}
-	all[id] = storeContext{Percent: pct, WindowSize: size, Name: name, UpdatedAt: now.Unix(), Warned: warned, Source: source}
+	r.Name, r.UpdatedAt, r.Warned = name, now.Unix(), warned
+	all[id] = r
 	for k, v := range all {
 		if now.Sub(time.Unix(v.UpdatedAt, 0)) > contextKeep {
 			delete(all, k)
@@ -173,7 +188,9 @@ func (a *App) savedName(id string) (string, bool) {
 	return id, false
 }
 
-// contextFromTranscript covers sessions whose statusline is not wired through ccshift.
+// contextFromTranscript covers sessions whose statusline is not wired through ccshift. The
+// transcript says how many tokens are in use and not how many fit, and nothing here guesses: a
+// guess of 200,000 for a session with a window of a million reads 170% and warns at 14%.
 func (a *App) contextFromTranscript(in claude.HookInput) {
 	if in.SessionID == "" || in.TranscriptPath == "" {
 		return
@@ -185,26 +202,37 @@ func (a *App) contextFromTranscript(in claude.HookInput) {
 	if !ok {
 		return
 	}
-	// The transcript does not say how large the window is. Use the size the statusline last
-	// reported; without one, guess, and do not notify on a guess.
-	size, known := 0, false
-	if all, err := a.Store.Context(); err == nil && all[in.SessionID].WindowSize > 0 {
-		size, known = all[in.SessionID].WindowSize, true
-	}
-	if !known {
-		size = 200000
-		if tokens > size {
-			size = 1000000
-		}
-	}
-	if err := a.recordContext(in.SessionID, "", float64(tokens)*100/float64(size), size, "transcript", known); err != nil {
-		a.Store.Log("context estimate: %v", err)
+	if err := a.recordContext(in.SessionID, "", storeContext{Tokens: tokens, Source: "transcript"}); err != nil {
+		a.Store.Log("context from transcript: %v", err)
 	}
 }
 
+// contextCompacted forgets a session's reading after a compaction, which made it untrue.
+func (a *App) contextCompacted(id string) error {
+	unlock, err := a.Store.TryLock(hookBudget / 4)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	all, err := a.Store.Context()
+	if err != nil {
+		return err
+	}
+	e, ok := all[id]
+	if !ok {
+		return nil
+	}
+	e.Percent, e.Tokens, e.Warned = 0, 0, nil
+	all[id] = e
+	return a.Store.SetContext(all)
+}
+
 func contextCell(e storeContext, known bool, thresholds []int) string {
-	if !known {
+	switch {
+	case !known, e.Tokens == 0 && (e.Percent == 0 || !e.Known()):
 		return "-"
+	case !e.Known():
+		return fmt.Sprintf("%dk", (e.Tokens+500)/1000)
 	}
 	s := fmt.Sprintf("%d%%", int(e.Percent))
 	if e.Source == "transcript" {

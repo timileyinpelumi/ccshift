@@ -160,7 +160,9 @@ Claude itself takes a new name when the session is next resumed. For an immediat
 
 ### Context warning
 
-`ccshift ls` shows how much of its context window each session has used. You get a desktop notification when a session passes 70% and again at 85%. It names the session's code, so handing it off is `ccshift handoff KTR`, and on Linux it has a Hand off button that does it for you. Your own statusline keeps working: ccshift runs it and shows its output.
+`ccshift ls` shows how much of its context window each session has used. The percentage is the one Claude Code reports, so it takes the model's window and your auto-compact setting into account. You get a desktop notification when a session passes 70% and again at 85%. It names the session's code, so handing it off is `ccshift handoff KTR`, and on Linux it has a Hand off button that does it for you. Your own statusline keeps working: ccshift runs it and shows its output.
+
+Percentages and warnings need ccshift's statusline. In a session without it, such as one in a project that sets a statusline of its own, `ls` shows the tokens in use (`340k`) and there is no warning, because nothing says how many would fit. `ccshift doctor`, run in that project, says so.
 
 ### Handoff
 

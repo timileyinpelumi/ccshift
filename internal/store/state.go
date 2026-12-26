@@ -8,14 +8,23 @@ import (
 	"time"
 )
 
+// ContextEntry is the last reading of how full a session's context is.
 type ContextEntry struct {
-	Percent    float64 `json:"percent"`
-	WindowSize int     `json:"window_size,omitempty"`
-	Name       string  `json:"name,omitempty"`
-	UpdatedAt  int64   `json:"updated_at"`
-	Warned     []int   `json:"warned,omitempty"`
-	Source     string  `json:"source,omitempty"`
+	Percent float64 `json:"percent"`
+	Tokens  int     `json:"tokens,omitempty"`
+	// WindowSize and Limit are only ever what Claude Code reported. Limit is the number of tokens
+	// it counts as 100%, which is below the window's size when the session compacts by itself.
+	WindowSize int    `json:"window_size,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+	Name       string `json:"name,omitempty"`
+	UpdatedAt  int64  `json:"updated_at"`
+	Warned     []int  `json:"warned,omitempty"`
+	Source     string `json:"source,omitempty"`
 }
+
+// Known reports whether Percent means anything. A transcript gives a number of tokens, and
+// without a limit there is nothing to divide it by.
+func (e ContextEntry) Known() bool { return e.Source == "statusline" || e.Limit > 0 }
 
 func (s *Store) Context() (map[string]ContextEntry, error) {
 	c := map[string]ContextEntry{}

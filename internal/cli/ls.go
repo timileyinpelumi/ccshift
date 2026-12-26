@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -111,6 +112,9 @@ func (a *App) cmdLs(ctx context.Context, args []string) error {
 			ui.Cell{Text: r.Context, Style: contextStyle(r.Context)}, ui.Cell{Text: r.Age, Style: ui.Dim}, ui.Cell{Text: r.Tab, Style: ui.Dim})
 	}
 	t.Flush()
+	if slices.ContainsFunc(rows, func(r lsRow) bool { return strings.HasSuffix(r.Context, "k") }) {
+		fmt.Fprintln(a.Out, "\n"+u.Paint(ui.Dim, "CTX is in tokens for a session whose context size isn't known. To see why, run ccshift doctor in its directory."))
+	}
 	if len(bg) > 0 {
 		fmt.Fprintln(a.Out, "\n"+u.Paint(ui.Dim, "Background:"))
 		t = u.Table()

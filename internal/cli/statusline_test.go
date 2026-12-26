@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/timileyinpelumi/ccshift/internal/store"
 	"github.com/timileyinpelumi/ccshift/internal/term"
@@ -95,14 +97,14 @@ func TestContextWarningFiresOncePerThreshold(t *testing.T) {
 func TestLsShowsContext(t *testing.T) {
 	h := testApp(t, term.Exact)
 	h.sessions = twoSessions()
-	h.app.Store.SetContext(map[string]store.ContextEntry{"s1": {Percent: 72.4}, "zz": {Percent: 5}})
+	h.app.Store.SetContext(map[string]store.ContextEntry{"s1": {Percent: 72.4, Source: "statusline"}, "zz": {Percent: 5, Source: "statusline"}})
 	lines := strings.Split(strings.TrimSpace(h.must(t, "ls")), "\n")
 	if !strings.Contains(lines[0], "CTX") || !strings.Contains(lines[1], " 72%! ") || !strings.Contains(lines[2], " - ") {
 		t.Fatalf("ls:\n%s", strings.Join(lines, "\n"))
 	}
 }
 
-func TestStopHookEstimatesContextFromTranscript(t *testing.T) {
+func TestStopHookReadsContextFromTranscript(t *testing.T) {
 	h := testApp(t, term.Exact)
 	var notes []string
 	h.app.Notify = func(_, body string, _ []string) { notes = append(notes, body) }
@@ -111,12 +113,12 @@ func TestStopHookEstimatesContextFromTranscript(t *testing.T) {
 	h.sessions = twoSessions()
 	h.hook(t, "stop", stopInput("s1", p))
 	c, _ := h.app.Store.Context()
-	// The window size is a guess here, so the estimate is recorded but does not notify.
-	if c["s1"].Percent != 75 || c["s1"].Source != "transcript" || len(notes) != 0 {
+	// The transcript doesn't say how large the window is, so there is no percentage.
+	if c["s1"].Known() || c["s1"].Tokens != 150000 || len(notes) != 0 {
 		t.Fatalf("context = %+v notes = %q", c["s1"], notes)
 	}
-	if out := h.must(t, "ls"); !strings.Contains(out, " ~75%! ") {
-		t.Fatalf("ls should mark an estimate:\n%s", out)
+	if out := h.must(t, "ls"); !strings.Contains(out, " 150k ") || !strings.Contains(out, "ccshift doctor") {
+		t.Fatalf("ls should show tokens and say why:\n%s", out)
 	}
 	// A headless run (claude -p) is not a saved session and gets no entry.
 	h.hook(t, "stop", stopInput("headless", p))
@@ -158,4 +160,87 @@ func TestAutoHandoffAtTheLastThreshold(t *testing.T) {
 	h2 := testApp(t, term.Exact)
 	h2.app.Detach = func(argv []string) error { t.Fatal("started without auto_handoff"); return nil }
 	h2.status(t, statusJSON("s2", "web", 90))
+}
+
+func usageLine(tokens int) string {
+	return fmt.Sprintf(`{"type":"assistant","message":{"usage":{"input_tokens":%d}}}`+"\n", tokens)
+}
+
+// A session with a window of a million tokens and no statusline used to be measured against a
+// guess of 200,000: 340,000 tokens read 170%, and the handoff started at 170,000.
+func TestUnknownWindowIsNeverGuessed(t *testing.T) {
+	h := testApp(t, term.Exact)
+	h.sessions = twoSessions()
+	h.app.Config.AutoHandoff = true
+	h.app.Detach = func([]string) error { t.Error("handed off"); return nil }
+	h.app.Notify = func(_, body string, _ []string) { t.Errorf("warned: %s", body) }
+	p := filepath.Join(t.TempDir(), "s1.jsonl")
+	for _, tokens := range []int{60000, 150000, 180000, 340000} {
+		os.WriteFile(p, []byte(usageLine(tokens)), 0o644)
+		h.hook(t, "stop", stopInput("s1", p))
+	}
+	if out := h.must(t, "ls"); !strings.Contains(out, " 340k ") {
+		t.Errorf("ls:\n%s", out)
+	}
+	// What 0.7.1 saved is not taken for a real size either.
+	h.app.Store.SetContext(map[string]store.ContextEntry{"s1": {Percent: 170, WindowSize: 200000, Source: "transcript"}})
+	if out := h.must(t, "ls"); strings.Contains(out, "170%") {
+		t.Errorf("ls shows an old guess:\n%s", out)
+	}
+	h.hook(t, "stop", stopInput("s1", p))
+	if out := h.must(t, "ls"); !strings.Contains(out, " 340k ") {
+		t.Errorf("ls after an old guess:\n%s", out)
+	}
+}
+
+// Once the statusline has reported, a reading from the transcript has to agree with it.
+func TestTranscriptReadingUsesTheReportedLimit(t *testing.T) {
+	h := testApp(t, term.Exact)
+	h.sessions = twoSessions()
+	var notes []string
+	h.app.Notify = func(_, body string, _ []string) { notes = append(notes, body) }
+	// The session compacts at 800,000 of a million, and Claude Code counts towards that.
+	h.status(t, `{"session_id":"s1","context_window":{"used_percentage":50,"total_input_tokens":400000,"context_window_size":1000000}}`)
+	p := filepath.Join(t.TempDir(), "s1.jsonl")
+	read := func(tokens int) store.ContextEntry {
+		os.WriteFile(p, []byte(usageLine(tokens)), 0o644)
+		h.hook(t, "stop", stopInput("s1", p))
+		c, _ := h.app.Store.Context()
+		return c["s1"]
+	}
+	h.at(contextFresh + time.Minute)
+	if e := read(600000); e.Percent != 75 || len(notes) != 1 {
+		t.Errorf("600,000 of 800,000: %+v, notes %q", e, notes)
+	}
+	// More than the window can hold: the session has moved to a model with a larger one.
+	if e := read(1200000); e.Known() {
+		t.Errorf("1,200,000 in a window of 1,000,000: %+v", e)
+	}
+}
+
+func TestCompactionClearsTheReading(t *testing.T) {
+	h := testApp(t, term.Exact)
+	h.sessions = twoSessions()
+	var notes int
+	h.app.Notify = func(string, string, []string) { notes++ }
+	h.status(t, statusJSON("s1", "one", 90))
+	h.hook(t, "session-start", `{"session_id":"s1","source":"compact"}`)
+	if out := h.must(t, "ls"); strings.Contains(out, "90%") {
+		t.Errorf("ls:\n%s", out)
+	}
+	h.status(t, statusJSON("s1", "one", 90))
+	if notes != 2 {
+		t.Errorf("%d warnings; filling up again should warn again", notes)
+	}
+}
+
+func TestDoctorFindsAProjectStatusline(t *testing.T) {
+	h := testApp(t, term.Exact)
+	h.app.Cwd = t.TempDir()
+	os.Mkdir(filepath.Join(h.app.Cwd, ".claude"), 0o755)
+	os.WriteFile(filepath.Join(h.app.Cwd, ".claude", "settings.json"), []byte(`{"statusLine":{"type":"command","command":"node bar.js"}}`), 0o644)
+	h.run("doctor")
+	if !strings.Contains(h.out.String(), "sets another statusline") {
+		t.Errorf("doctor:\n%s", h.out)
+	}
 }

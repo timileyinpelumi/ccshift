@@ -68,6 +68,11 @@ func (a *App) cmdHook(ctx context.Context, args []string) (err error) {
 		if err := a.clearEnded(in.SessionID); err != nil {
 			a.Store.Log("hook session-start: %v", err)
 		}
+		if in.Source == "compact" {
+			if err := a.contextCompacted(in.SessionID); err != nil {
+				a.Store.Log("hook session-start: %v", err)
+			}
+		}
 		used := agent
 		if used == "" {
 			used = "claude"
