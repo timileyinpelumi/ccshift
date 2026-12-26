@@ -4,12 +4,19 @@ on:
   push:
     tags:
       - "v*"
+  # Publishes an existing release to the apt repository again.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to publish to apt, such as v0.8.0
+        required: true
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,21 +33,34 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # The apt repository lives on the gh-pages branch, served by GitHub Pages.
+
+  # The apt repository lives on the gh-pages branch, served by GitHub Pages.
+  apt:
+    needs: release
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           ref: gh-pages
           path: pages
-      - name: Publish to the apt repository
+      # apt-ftparchive
+      - run: sudo apt-get update && sudo apt-get install -y apt-utils
+      - name: Publish
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          gh release download "$TAG" --pattern '*.deb' --dir debs
           echo "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
-          scripts/apt-publish.sh dist pages "$APT_GPG_KEY_ID"
+          scripts/apt-publish.sh debs pages "$APT_GPG_KEY_ID"
           cd pages
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "ccshift ${GITHUB_REF_NAME}"
+          git commit -m "ccshift $TAG"
           git push
