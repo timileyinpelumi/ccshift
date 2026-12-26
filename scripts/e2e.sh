@@ -62,4 +62,30 @@ grep -q '"session_id": "bbbb2222"' "$XDG_STATE_HOME/ccshift/workspaces/default/l
 tmux list-windows -a -F '#{window_name}' | grep -qx "renamed one" || fail "rename did not set the tab title"
 "$bin" focus "renamed one" --terminal tmux
 [ "$(tmux display-message -p -t default '#{window_name}')" = "renamed one" ] || fail "focus did not switch windows"
+echo "== an agent in one tab hands itself off over MCP"
+# The stand-in agent is a shell named claude that starts the server and talks to it, as Claude Code does.
+cat > "$work/bin/agent.sh" <<F
+exec 3>&1
+ask() { printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' "\$1"; sleep 5; }
+call() { echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"'\$1'","arguments":'"\$2"'}}'; }
+while [ ! -f "$work/go" ]; do sleep 0.2; done
+ask "\$(call list_sessions '{}')" | "$bin" mcp --allow-handoff > "$work/list.json" 2> "$work/mcp.err"
+ask "\$(call hand_off '{"brief":"carry on"}')" | "$bin" mcp --allow-handoff > "$work/handoff.json" 2>> "$work/mcp.err"
+sleep 60
+F
+cp "$(command -v bash)" "$work/agent-bin-claude" && mkdir -p "$work/agent" && mv "$work/agent-bin-claude" "$work/agent/claude"
+tmux new-window -d -t default: -c "$work/one" -- "$work/agent/claude" "$work/bin/agent.sh"
+p3=$(tmux list-panes -a -F '#{pane_pid}' | tail -1)
+cat > "$work/agents.json" <<F
+[{"pid":$p2,"cwd":"$work/two dir","kind":"interactive","startedAt":$now,"sessionId":"bbbb2222","name":"it's second","status":"busy"},
+ {"pid":$p3,"cwd":"$work/one","kind":"interactive","startedAt":$((now + 2)),"sessionId":"cccc3333","name":"agent","status":"busy"}]
+F
+touch "$work/go"
+sleep 13
+cat "$work/list.json"
+grep -q 'cccc3333' "$work/list.json" || { cat "$work/mcp.err"; fail "list_sessions did not show the calling session"; }
+grep -q 'this_session' "$work/list.json" || fail "the server did not recognise the session it was started by"
+if grep -q 'bbbb2222' "$work/list.json"; then fail "a session of another project was shown"; fi
+grep -q '"brief_path"' "$work/handoff.json" || { cat "$work/handoff.json" "$work/mcp.err"; fail "the handoff failed"; }
+tmux list-windows -a -F '#{window_name}' | grep -qx "agent (2)" || fail "the handoff did not open a tab"
 echo "all checks passed on $(uname -s)"

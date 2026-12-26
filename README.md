@@ -182,6 +182,33 @@ ccshift reads the session's transcript, has a fresh Claude write a brief (goal, 
 
 To have this happen by itself, set `auto_handoff = true`. When a session passes the last warning threshold (85% by default), ccshift writes the brief in the background and opens the new session in a new tab. The old session stays open.
 
+### MCP server
+
+`ccshift mcp` lets a coding agent look up what your other sessions are doing and did, so you don't have to explain it again. Add it to Claude Code for every project:
+
+```sh
+claude mcp add --scope user ccshift -- ccshift mcp
+```
+
+Then ask as you normally would: "is another session already working on this?", "how did we fix the double refunds?".
+
+| Tool | What it does |
+|---|---|
+| `list_sessions` | Running sessions, with branch, status and context used |
+| `search_sessions` | Past sessions whose messages contain the given words, newest first |
+| `read_session` | What was asked, answered and changed in one session, up to 30,000 bytes |
+| `hand_off` | Continue the calling session in a new tab, from a brief the agent writes. Off unless you add `--allow-handoff` |
+
+What it will and won't show:
+
+- **Only this project.** The agent sees sessions that were started in the project's directory or below it, and everything said in them. To serve others, name them: `ccshift mcp ~/dev/work ~/dev/shared`. Worktrees kept outside the project need naming too.
+- **No tool output.** The results of tools and of commands you run with `!` are left out: you get the names of files and the first line of commands. An agent may still have quoted a file or some output in its replies.
+- **Credentials removed.** Keys, tokens, passwords, wallet keys and seed phrases are replaced with `[redacted]`. This goes by pattern, so it can miss one, such as a password made of plain letters in the middle of a sentence. Whatever is returned goes to the model the agent runs on.
+
+`hand_off` works for the session the agent is in and no other, and once per session.
+
+A client other than Claude Code may start servers with few environment variables. If you set `CLAUDE_CONFIG_DIR` or `XDG_STATE_HOME`, pass them in its server settings. `claude mcp remove ccshift` takes the server out again.
+
 ### Codex CLI and Gemini CLI
 
 If `~/.codex` or `~/.gemini` exists, `ccshift init` adds the same hooks to Codex CLI (`~/.codex/hooks.json`) and Gemini CLI (`~/.gemini/settings.json`). Their sessions show up in `ccshift ls`, are saved with the rest of the layout, and are restored with `codex resume <id>` or `gemini --resume <id>`. Handoff, names and the context warning are for Claude Code sessions only. Codex reports every exit the same way, so an exited Codex session stays in the save until you `ccshift forget` it or it goes stale.
@@ -213,6 +240,7 @@ Sessions outside these paths go into `default`. `ccshift ws` lists workspaces.
 | `ccshift handoff [target]` | Continue a session in a fresh one |
 | `ccshift forget <name>` | Remove a session from the save |
 | `ccshift ws` | List workspaces |
+| `ccshift mcp [dir ...] [--allow-handoff]` | Serve sessions to a coding agent over MCP |
 | `ccshift init [--remove]` | Add or remove the hooks and statusline |
 | `ccshift update [--check]` | Install the latest version |
 | `ccshift uninstall [--keep-data]` | Remove ccshift and everything it added |
@@ -280,7 +308,7 @@ ccshift is a single binary with no daemon. `ccshift init` adds three hooks to Cl
 - State lives in `~/.local/state/ccshift` (`%LocalAppData%\ccshift\state` on Windows): saved layouts and their history, session names, context usage, handoff briefs and a log.
 - `init` backs up `settings.json` to `settings.json.ccshift-bak`, keeps its key order, and leaves your other hooks alone.
 
-The design is written up in [docs/design](docs/design/2026-09-30-ccshift-design.md).
+The design is written up in [docs/design](docs/design/2026-09-30-ccshift-design.md), and the MCP server's in [its own page](docs/design/2026-12-25-mcp-server.md).
 
 ## Platform status
 

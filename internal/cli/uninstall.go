@@ -94,6 +94,7 @@ func (a *App) cmdUninstall(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(a.Out)
 	fmt.Fprintln(a.Out, a.color("1", "ccshift is uninstalled.")+" Running Claude sessions keep going; restart them to drop the hooks.")
+	fmt.Fprintln(a.Out, "If you added the MCP server to Claude Code, take it out with: claude mcp remove ccshift")
 	return nil
 }
 

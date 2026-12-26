@@ -24,6 +24,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
       - run: go vet ./...
+      - if: runner.os == 'Linux'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - run: go test ./...
       - if: runner.os != 'Windows'
         run: go build -o ccshift ./cmd/ccshift && scripts/e2e.sh ./ccshift
@@ -42,3 +44,7 @@ jobs:
           '{"session_id":"x"}' | ./ccshift.exe hook session-start
           '{"session_id":"x","session_name":"n","context_window":{"used_percentage":12}}' | ./ccshift.exe statusline
           ./ccshift.exe init --remove
+          $requests = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}',
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}', '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+          $answers = $requests | ./ccshift.exe mcp $PWD | Out-String
+          if ($answers -notmatch 'search_sessions') { throw "ccshift mcp did not list its tools: $answers" }

@@ -150,6 +150,7 @@ func (a *App) commands() []command {
 		{"focus", "switch to a session's tab", (*App).cmdFocus},
 		{"forget", "remove a session from the latest save", (*App).cmdForget},
 		{"ws", "list workspaces", (*App).cmdWs},
+		{"mcp", "serve past and running sessions to a coding agent over MCP", (*App).cmdMCP},
 		{"init", "add autosave hooks and the statusline to Claude Code", (*App).cmdInit},
 		{"doctor", "check the setup", (*App).cmdDoctor},
 		{"update", "install the latest version", (*App).cmdUpdate},
@@ -169,7 +170,7 @@ func (a *App) commands() []command {
 
 // quiet commands never trigger an automatic update: they are run by Claude Code, change the
 // binary themselves, or print output meant for another program.
-var quiet = map[string]bool{"hook": true, "statusline": true, "notify": true, "telemetry": true, "exec": true, "update": true, "uninstall": true, "version": true}
+var quiet = map[string]bool{"hook": true, "statusline": true, "notify": true, "telemetry": true, "exec": true, "mcp": true, "update": true, "uninstall": true, "version": true}
 
 type command struct {
 	name    string
